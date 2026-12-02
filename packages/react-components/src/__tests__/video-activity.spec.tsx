@@ -90,6 +90,49 @@ describe('SDK Video with Activity', () => {
         expect(pause).toHaveBeenCalledTimes(1)
     })
 
+    it('does not pause a visible video when its GIF changes', async () => {
+        await render('visible')
+        const video = container.querySelector('video')!
+        const nextGif = {
+            ...gif,
+            id: 'next-video',
+            video: { assets: { '720p': { url: '/next.mp4', width: 640, height: 360 } } },
+        } as IGif
+        await act(async () =>
+            root.render(
+                <Activity mode="visible">
+                    <Video gif={nextGif} width={640} height={360} />
+                </Activity>
+            )
+        )
+        expect(container.querySelector('video')).toBe(video)
+        expect(video.getAttribute('src')).toBe('/next.mp4')
+        expect(pause).not.toHaveBeenCalled()
+        expect(video.paused).toBe(false)
+    })
+
+    it('does not pause when resizing selects a different rendition', async () => {
+        const responsiveGif = {
+            ...gif,
+            video: {
+                assets: {
+                    '360p': { url: '/activity-video-small.mp4', width: 320, height: 180 },
+                    '720p': { url: '/activity-video-large.mp4', width: 640, height: 360 },
+                },
+            },
+        } as IGif
+        await act(async () => root.render(<Video gif={responsiveGif} width={640} height={360} />))
+        const video = container.querySelector('video')!
+        expect(video.getAttribute('src')).toBe('/activity-video-large.mp4')
+        video.currentTime = 12
+        await act(async () => root.render(<Video gif={responsiveGif} width={320} height={180} />))
+        expect(container.querySelector('video')).toBe(video)
+        expect(video.getAttribute('src')).toBe('/activity-video-small.mp4')
+        expect(video.currentTime).toBe(12)
+        expect(pause).not.toHaveBeenCalled()
+        expect(video.paused).toBe(false)
+    })
+
     it('invalidates pending autoplay before unmount cleanup', async () => {
         let rejectFetch!: (reason: unknown) => void
         play.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectFetch = reject)))

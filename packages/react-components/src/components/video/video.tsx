@@ -110,6 +110,7 @@ const Video = ({
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
 
+    // Pause only when Activity disconnects the view or the component unmounts.
     useLayoutEffect(() => {
         const el = videoEl.current
         return () => {
@@ -117,6 +118,14 @@ const Video = ({
                 invalidatePlayRequest(el)
                 el.pause()
             }
+        }
+    }, [])
+
+    // Source changes cancel stale policy retries without pausing visible playback.
+    useEffect(() => {
+        const el = videoEl.current
+        return () => {
+            if (el) invalidatePlayRequest(el)
         }
     }, [gif.id, media?.url])
 

@@ -110,8 +110,11 @@ class Grid extends PureComponent<Props, State> {
         this.unmounted = false
         const pending = this.pendingFetch
         this.pendingFetch = undefined
-        pending?.()
-        this.onFetch()
+        try {
+            pending?.()
+        } finally {
+            this.onFetch()
+        }
     }
 
     componentWillUnmount() {
@@ -130,25 +133,28 @@ class Grid extends PureComponent<Props, State> {
         const prefetchCount = (externalGifs || this.state.gifs).length
         if (!isFetching && isLoaderVisible) {
             this.setState({ isFetching: true, isError: false })
+            let gifs: IGif[]
             try {
-                const gifs = await this.paginator(externalGifs)
-                this.completeFetch(() => {
-                    if (!gifs) return
-                    const skipCountCheck = !!(gifs as any)?.skipCountCheck
-                    if (!skipCountCheck && prefetchCount === gifs.length) {
-                        this.setState({ isDoneFetching: true, isFetching: false })
-                    } else {
-                        this.setState({ gifs, isFetching: false })
-                        this.props.onGifsFetched?.(gifs)
-                        this.onFetch()
-                    }
-                })
+                gifs = await this.paginator(externalGifs)
             } catch (error) {
                 this.completeFetch(() => {
                     this.setState({ isFetching: false, isError: true })
                     this.props.onGifsFetchError?.(error as Error)
                 })
+                return
             }
+            // Consumer callback errors must not be reported as request failures.
+            this.completeFetch(() => {
+                if (!gifs) return
+                const skipCountCheck = !!(gifs as any)?.skipCountCheck
+                if (!skipCountCheck && prefetchCount === gifs.length) {
+                    this.setState({ isDoneFetching: true, isFetching: false })
+                } else {
+                    this.setState({ gifs, isFetching: false })
+                    this.props.onGifsFetched?.(gifs)
+                    this.onFetch()
+                }
+            })
         }
     })
 
