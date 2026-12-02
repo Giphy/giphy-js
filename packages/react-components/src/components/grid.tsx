@@ -2,7 +2,7 @@
 import { gifPaginator, GifsResult } from '@giphy/js-fetch-api'
 import { IGif, IUser } from '@giphy/js-types'
 import { getGifHeight } from '@giphy/js-util'
-import React, { ElementType, GetDerivedStateFromProps, PureComponent } from 'react'
+import React, { ElementType, GetDerivedStateFromProps, PureComponent, useEffect } from 'react'
 import styled from 'styled-components'
 import { debounce } from 'throttle-debounce'
 import Observer from '../util/observer'
@@ -78,6 +78,16 @@ const initialState = Object.freeze({
     isDoneFetching: false,
 })
 
+// Resolving in the passive phase resumes the async completion after the entire
+// effect flush, including ancestors, rather than during the reveal commit.
+const FetchEffects = ({ onConnected, onDisconnected }: { onConnected: () => void; onDisconnected: () => void }) => {
+    useEffect(() => {
+        onConnected()
+        return onDisconnected
+    }, [onConnected, onDisconnected])
+    return null
+}
+
 class Grid extends PureComponent<Props, State> {
     static className = 'giphy-grid'
     static loaderClassName = 'loader'
@@ -87,11 +97,12 @@ class Grid extends PureComponent<Props, State> {
     bricks?: any
     el?: HTMLDivElement | null
     unmounted: boolean = false
+    effectsConnected = false
     resumeFetchCompletion?: () => void
 
     // Activity disconnects/reconnects class lifecycles while retaining the instance.
     completeFetch = async (complete: () => void) => {
-        while (this.unmounted) {
+        while (this.unmounted || !this.effectsConnected) {
             await new Promise<void>((resolve) => {
                 this.resumeFetchCompletion = resolve
             })
@@ -112,11 +123,20 @@ class Grid extends PureComponent<Props, State> {
 
     componentDidMount() {
         this.unmounted = false
+        // Suspense may reconnect layout lifecycles while passive effects stay connected.
+        if (this.effectsConnected) this.onEffectsConnected()
+        this.onFetch()
+    }
+
+    onEffectsConnected = () => {
+        this.effectsConnected = true
         const resume = this.resumeFetchCompletion
         this.resumeFetchCompletion = undefined
-        // Resolve the original async request; never run consumer callbacks in commit.
         resume?.()
-        this.onFetch()
+    }
+
+    onEffectsDisconnected = () => {
+        this.effectsConnected = false
     }
 
     componentWillUnmount() {
@@ -199,6 +219,7 @@ class Grid extends PureComponent<Props, State> {
         const sortedIntoColumns = getColumns(columns, columnOffsets, gifs, gifWidth)
         return (
             <PingbackContextManager attributes={{ layout_type: layoutType }}>
+                <FetchEffects onConnected={this.onEffectsConnected} onDisconnected={this.onEffectsDisconnected} />
                 <div className={className}>
                     <div
                         style={{

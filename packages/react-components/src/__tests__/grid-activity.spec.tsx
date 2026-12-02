@@ -1,25 +1,19 @@
 import { Activity } from './activity'
-import React, { act, createRef, useEffect, useRef, useState } from 'react'
+import React, { act, createRef, Suspense, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import SDKGrid from '../components/grid'
 import type { GifsResult } from '@giphy/js-fetch-api'
 import type { IGif } from '@giphy/js-types'
 
-// Exercise the real SDK's fetch lifecycle without media/layout observers.
-class GridProbe extends SDKGrid {
-    render() {
-        return <div>{this.state.gifs.map((gif) => gif.id).join(',')}</div>
-    }
-}
-
+import fixture from '../../stories/mock-data/gif.json'
 ;(globalThis as { React?: typeof React }).React = React
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 describe('SDK Grid with native Activity preservation', () => {
     let root: Root
     let container: HTMLDivElement
-    const initial = { id: 'initial' } as IGif
-    const next = { id: 'next' } as IGif
+    const initial = { ...fixture.data, id: 'initial' } as unknown as IGif
+    const next = { ...fixture.data, id: 'next' } as unknown as IGif
     const result = {
         data: [next],
         pagination: { count: 1, offset: 1, total_count: 2 },
@@ -37,6 +31,44 @@ describe('SDK Grid with native Activity preservation', () => {
         container.remove()
         jest.useRealTimers()
         jest.restoreAllMocks()
+    })
+
+    it('also resumes a retained Grid when Suspense reconnects only layout lifecycles', async () => {
+        let resolveFetch!: (value: GifsResult) => void
+        const fetchGifs = jest.fn(
+            () =>
+                new Promise<GifsResult>((resolve) => {
+                    resolveFetch = resolve
+                })
+        )
+        const suspended = new Promise<void>(() => {})
+        const Suspend = ({ hidden }: { hidden: boolean }) => {
+            if (hidden) throw suspended
+            return null
+        }
+        const onFetched = jest.fn()
+        const ref = createRef<SDKGrid>()
+        const render = (hidden: boolean) =>
+            act(async () => {
+                root.render(
+                    <Suspense fallback={<div>loading</div>}>
+                        <SDKGrid ref={ref} width={400} columns={2} fetchGifs={fetchGifs} onGifsFetched={onFetched} />
+                        <Suspend hidden={hidden} />
+                    </Suspense>
+                )
+            })
+        await render(false)
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        await render(true)
+        expect(grid.unmounted).toBe(true)
+        await act(async () => resolveFetch(result))
+        expect(onFetched).not.toHaveBeenCalled()
+        await render(false)
+        expect(ref.current).toBe(grid)
+        expect(onFetched).toHaveBeenCalledTimes(1)
+        expect(grid.state.isFetching).toBe(false)
     })
 
     it('reconnects the real loader observer and removes the loader after hidden completion', async () => {
@@ -86,12 +118,12 @@ describe('SDK Grid with native Activity preservation', () => {
 
     it('keeps the SDK instance, loaded GIFs and completed paginator when hidden and shown', async () => {
         const fetch = jest.fn().mockResolvedValue(result)
-        const ref = createRef<GridProbe>()
+        const ref = createRef<SDKGrid>()
         const render = (mode: 'visible' | 'hidden') =>
             act(async () => {
                 root.render(
                     <Activity mode={mode}>
-                        <GridProbe ref={ref} initialGifs={[initial]} fetchGifs={fetch} width={400} columns={2} />
+                        <SDKGrid ref={ref} initialGifs={[initial]} fetchGifs={fetch} width={400} columns={2} />
                     </Activity>
                 )
             })
@@ -114,7 +146,7 @@ describe('SDK Grid with native Activity preservation', () => {
     it('settles a fetch that completes while hidden and resumes pagination on return', async () => {
         let resolveFetch!: (result: GifsResult) => void
         const fetch = jest.fn(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
-        const ref = createRef<GridProbe>()
+        const ref = createRef<SDKGrid>()
         const onFetched = jest.fn()
         const onReconnected = jest.fn()
         const Contents = () => {
@@ -127,7 +159,7 @@ describe('SDK Grid with native Activity preservation', () => {
                 }
             }, [])
             return (
-                <GridProbe
+                <SDKGrid
                     ref={ref}
                     initialGifs={[initial]}
                     externalGifs={gifs}
@@ -181,12 +213,12 @@ describe('SDK Grid with native Activity preservation', () => {
             .mockImplementationOnce(() => new Promise<GifsResult>((_resolve, reject) => (rejectFetch = reject)))
             .mockResolvedValue(result)
         const onError = jest.fn()
-        const ref = createRef<GridProbe>()
+        const ref = createRef<SDKGrid>()
         const render = (mode: 'visible' | 'hidden') =>
             act(async () => {
                 root.render(
                     <Activity mode={mode}>
-                        <GridProbe
+                        <SDKGrid
                             ref={ref}
                             initialGifs={[initial]}
                             fetchGifs={fetch}
@@ -218,18 +250,18 @@ describe('SDK Grid with native Activity preservation', () => {
 
     it('continues from the retained offset after a hidden success', async () => {
         let resolveFetch!: (result: GifsResult) => void
-        const last = { id: 'last' } as IGif
+        const last = { ...fixture.data, id: 'last' } as unknown as IGif
         const fetch = jest
             .fn()
             .mockImplementationOnce(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
             .mockResolvedValue({ ...result, data: [last], pagination: { count: 1, offset: 2, total_count: 3 } })
-        const ref = createRef<GridProbe>()
+        const ref = createRef<SDKGrid>()
         const onFetched = jest.fn()
         const render = (mode: 'visible' | 'hidden') =>
             act(async () => {
                 root.render(
                     <Activity mode={mode}>
-                        <GridProbe
+                        <SDKGrid
                             ref={ref}
                             initialGifs={[initial]}
                             fetchGifs={fetch}
@@ -268,12 +300,12 @@ describe('SDK Grid with native Activity preservation', () => {
                     rejectFetch = reject
                 })
         )
-        const ref = createRef<GridProbe>()
+        const ref = createRef<SDKGrid>()
         const onFetched = jest.fn()
         const onError = jest.fn()
         await act(async () =>
             root.render(
-                <GridProbe
+                <SDKGrid
                     ref={ref}
                     initialGifs={[initial]}
                     fetchGifs={fetch}

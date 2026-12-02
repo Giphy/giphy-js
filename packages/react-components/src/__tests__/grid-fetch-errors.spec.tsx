@@ -4,11 +4,8 @@ import Grid from '../components/grid'
 import { Activity } from './activity'
 import type { GifsResult } from '@giphy/js-fetch-api'
 
-class GridProbe extends Grid {
-    render() {
-        return <div data-testid="grid">{this.state.gifs.length}</div>
-    }
-}
+import fixture from '../../stories/mock-data/gif.json'
+import type { IGif } from '@giphy/js-types'
 
 class ErrorBoundary extends React.Component<
     { onError: (error: Error) => void; children: React.ReactNode },
@@ -68,13 +65,13 @@ describe('Grid consumer callback errors', () => {
             })
             const boundaryError = jest.fn()
             const completionError = jest.fn()
-            const ref = createRef<GridProbe>()
+            const ref = createRef<Grid>()
             const render = (mode: 'visible' | 'hidden') =>
                 act(async () => {
                     root.render(
                         <ErrorBoundary onError={boundaryError}>
                             <Activity mode={mode}>
-                                <GridProbe
+                                <Grid
                                     ref={ref}
                                     width={400}
                                     columns={2}
@@ -105,7 +102,7 @@ describe('Grid consumer callback errors', () => {
             await act(async () => {
                 if (outcome === 'success') {
                     resolveFetch({
-                        data: [{ id: 'next' }],
+                        data: [fixture.data as unknown as IGif],
                         pagination: { count: 1, offset: 0, total_count: 1 },
                     } as GifsResult)
                 } else rejectFetch(requestError)
@@ -115,7 +112,7 @@ describe('Grid consumer callback errors', () => {
             await render('visible')
             expect(boundaryError).not.toHaveBeenCalled()
             expect(ref.current).toBe(grid)
-            expect(container.querySelector('[data-testid="grid"]')).not.toBeNull()
+            expect(container.querySelector('.giphy-grid')).not.toBeNull()
             expect(completionError).toHaveBeenCalledTimes(1)
             expect(completionError).toHaveBeenCalledWith(consumerError)
             if (outcome === 'success') {
