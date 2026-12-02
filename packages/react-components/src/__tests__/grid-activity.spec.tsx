@@ -1,5 +1,5 @@
 import { Activity } from './activity'
-import React, { act, createRef, useState } from 'react'
+import React, { act, createRef, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import SDKGrid from '../components/grid'
 import type { GifsResult } from '@giphy/js-fetch-api'
@@ -36,6 +36,52 @@ describe('SDK Grid with native Activity preservation', () => {
         await act(async () => root.unmount())
         container.remove()
         jest.useRealTimers()
+        jest.restoreAllMocks()
+    })
+
+    it('reconnects the real loader observer and removes the loader after hidden completion', async () => {
+        const callbacks: IntersectionObserverCallback[] = []
+        const disconnect = jest.fn()
+        jest.spyOn(window, 'IntersectionObserver').mockImplementation((callback) => {
+            callbacks.push(callback)
+            return { observe: jest.fn(), disconnect } as unknown as IntersectionObserver
+        })
+        let resolveFetch!: (value: GifsResult) => void
+        const fetchGifs = jest.fn(
+            () =>
+                new Promise<GifsResult>((resolve) => {
+                    resolveFetch = resolve
+                })
+        )
+        const ref = createRef<SDKGrid>()
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <SDKGrid ref={ref} width={400} columns={2} fetchGifs={fetchGifs} />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        expect(container.querySelector('.loader')).not.toBeNull()
+        await act(async () =>
+            callbacks[0]([{ isIntersecting: true }] as IntersectionObserverEntry[], {} as IntersectionObserver)
+        )
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(fetchGifs).toHaveBeenCalledTimes(1)
+        await render('hidden')
+        expect(disconnect).toHaveBeenCalledTimes(1)
+        await act(async () =>
+            resolveFetch({ ...result, data: [], pagination: { count: 0, offset: 0, total_count: 0 } })
+        )
+        await render('visible')
+        expect(ref.current).toBe(grid)
+        expect(callbacks).toHaveLength(2)
+        expect(container.querySelector('.loader')).toBeNull()
+        expect(grid.state.isFetching).toBe(false)
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(fetchGifs).toHaveBeenCalledTimes(1)
     })
 
     it('keeps the SDK instance, loaded GIFs and completed paginator when hidden and shown', async () => {
@@ -70,14 +116,23 @@ describe('SDK Grid with native Activity preservation', () => {
         const fetch = jest.fn(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
         const ref = createRef<GridProbe>()
         const onFetched = jest.fn()
+        const onReconnected = jest.fn()
         const Contents = () => {
             const [gifs, setGifs] = useState([initial])
+            const connected = useRef(false)
+            useEffect(() => {
+                connected.current = true
+                return () => {
+                    connected.current = false
+                }
+            }, [])
             return (
                 <GridProbe
                     ref={ref}
                     initialGifs={[initial]}
                     externalGifs={gifs}
                     onGifsFetched={(next) => {
+                        onReconnected(connected.current)
                         onFetched(next)
                         setGifs(next)
                     }}
@@ -110,6 +165,7 @@ describe('SDK Grid with native Activity preservation', () => {
         expect(grid.state.gifs.map((gif) => gif.id)).toEqual(['initial', 'next'])
         expect(fetch).toHaveBeenCalledWith(1)
         expect(onFetched).toHaveBeenCalledWith([initial, next])
+        expect(onReconnected.mock.calls).toEqual([[true]])
         await render('hidden')
         await render('visible')
         await act(async () => jest.advanceTimersByTimeAsync(300))

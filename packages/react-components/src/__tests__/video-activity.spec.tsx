@@ -2,6 +2,7 @@ import { Activity } from './activity'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import Video from '../components/video/video'
+import * as playback from '../components/video/play-video'
 import type { IGif } from '@giphy/js-types'
 const gif = {
     id: 'activity-video',
@@ -70,11 +71,14 @@ describe('SDK Video with Activity', () => {
         let rejectFetch!: (reason: unknown) => void
         play.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectFetch = reject)))
         await render('visible')
+        const invalidate = jest.spyOn(playback, 'invalidatePlayRequest')
         await render('hidden')
         await act(async () => rejectFetch(new DOMException('Autoplay denied', 'NotAllowedError')))
         expect(play).toHaveBeenCalledTimes(1)
         expect(container.querySelector('video')!.muted).toBe(false)
         expect(pause).toHaveBeenCalledTimes(1)
+        expect(invalidate).toHaveBeenCalledWith(container.querySelector('video'))
+        expect(invalidate.mock.invocationCallOrder[0]).toBeLessThan(pause.mock.invocationCallOrder[0])
         // Reveal still applies the existing unmuted-then-muted autoplay policy.
         play.mockRejectedValueOnce(new DOMException('Autoplay denied', 'NotAllowedError'))
         await render('visible')
@@ -88,6 +92,59 @@ describe('SDK Video with Activity', () => {
         await act(async () => root.render(null))
         expect(video.paused).toBe(true)
         expect(pause).toHaveBeenCalledTimes(1)
+    })
+
+    it('retains first-play and quartile tracking across repeated reveals', async () => {
+        const onFirstPlay = jest.fn()
+        const onQuartile = jest.fn()
+        const onLoop = jest.fn()
+        const renderTracked = (mode: 'visible' | 'hidden', currentGif = gif) =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <Video
+                            gif={currentGif}
+                            width={640}
+                            height={360}
+                            onFirstPlay={onFirstPlay}
+                            onQuartile={onQuartile}
+                            onLoop={onLoop}
+                        />
+                    </Activity>
+                )
+            })
+        await renderTracked('visible')
+        const video = container.querySelector('video')!
+        Object.defineProperty(video, 'duration', { configurable: true, value: 100 })
+        await act(async () => {
+            video.dispatchEvent(new Event('play'))
+            video.currentTime = 30
+            video.dispatchEvent(new Event('timeupdate'))
+        })
+        for (let i = 0; i < 2; i++) {
+            await renderTracked('hidden')
+            await renderTracked('visible')
+            await act(async () => {
+                video.dispatchEvent(new Event('play'))
+                video.dispatchEvent(new Event('timeupdate'))
+            })
+        }
+        expect(onFirstPlay).toHaveBeenCalledTimes(1)
+        expect(onQuartile.mock.calls).toEqual([[0.25]])
+        await act(async () => video.dispatchEvent(new Event('ended')))
+        expect(onLoop).toHaveBeenLastCalledWith(1)
+        await renderTracked('hidden')
+        await renderTracked('visible')
+        await act(async () => video.dispatchEvent(new Event('ended')))
+        expect(onLoop).toHaveBeenLastCalledWith(2)
+        // An actual GIF change still starts a new tracking session.
+        await renderTracked('visible', { ...gif, id: 'next-tracked-video' })
+        await act(async () => {
+            video.dispatchEvent(new Event('play'))
+            video.dispatchEvent(new Event('timeupdate'))
+        })
+        expect(onFirstPlay).toHaveBeenCalledTimes(2)
+        expect(onQuartile.mock.calls).toEqual([[0.25], [0.25]])
     })
 
     it('does not pause a visible video when its GIF changes', async () => {

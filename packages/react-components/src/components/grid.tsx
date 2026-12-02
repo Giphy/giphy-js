@@ -87,12 +87,16 @@ class Grid extends PureComponent<Props, State> {
     bricks?: any
     el?: HTMLDivElement | null
     unmounted: boolean = false
-    pendingFetch?: () => void
+    resumeFetchCompletion?: () => void
 
     // Activity disconnects/reconnects class lifecycles while retaining the instance.
-    completeFetch = (complete: () => void) => {
-        if (this.unmounted) this.pendingFetch = complete
-        else complete()
+    completeFetch = async (complete: () => void) => {
+        while (this.unmounted) {
+            await new Promise<void>((resolve) => {
+                this.resumeFetchCompletion = resolve
+            })
+        }
+        complete()
     }
 
     paginator = gifPaginator(this.props.fetchGifs, this.state.gifs)
@@ -108,13 +112,11 @@ class Grid extends PureComponent<Props, State> {
 
     componentDidMount() {
         this.unmounted = false
-        const pending = this.pendingFetch
-        this.pendingFetch = undefined
-        try {
-            pending?.()
-        } finally {
-            this.onFetch()
-        }
+        const resume = this.resumeFetchCompletion
+        this.resumeFetchCompletion = undefined
+        // Resolve the original async request; never run consumer callbacks in commit.
+        resume?.()
+        this.onFetch()
     }
 
     componentWillUnmount() {
@@ -137,15 +139,14 @@ class Grid extends PureComponent<Props, State> {
             try {
                 gifs = await this.paginator(externalGifs)
             } catch (error) {
-                this.completeFetch(() => {
+                await this.completeFetch(() => {
                     this.setState({ isFetching: false, isError: true })
                     this.props.onGifsFetchError?.(error as Error)
                 })
                 return
             }
             // Consumer callback errors must not be reported as request failures.
-            this.completeFetch(() => {
-                if (!gifs) return
+            await this.completeFetch(() => {
                 const skipCountCheck = !!(gifs as any)?.skipCountCheck
                 if (!skipCountCheck && prefetchCount === gifs.length) {
                     this.setState({ isDoneFetching: true, isFetching: false })

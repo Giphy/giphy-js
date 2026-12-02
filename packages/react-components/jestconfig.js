@@ -3,6 +3,7 @@ module.exports = {
     ...require('../../jestconfig-base.js'),
     displayName: 'react-components Activity',
     testEnvironment: 'jsdom',
+    // The shared default also collects helpers under __tests__ as test suites.
     testRegex: '\\.spec\\.tsx$',
     moduleNameMapper: {
         '^react$': require.resolve('react-activity-test'),

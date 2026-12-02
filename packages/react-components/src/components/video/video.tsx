@@ -98,9 +98,13 @@ const Video = ({
     const loopNumber = useRef<number>(0)
     const waitingCount = useRef<number>(0)
     const quartilesFired = useRef<Set<number>>(new Set())
+    const trackedGifId = useRef<IGif['id']>()
 
     // reset the above when the gif.id changes
     useEffect(() => {
+        // Activity reconnects effects for the same GIF; retain its tracking session.
+        if (trackedGifId.current === gif.id) return
+        trackedGifId.current = gif.id
         mountTime.current = Date.now()
         hasPlayingFired.current = false
         loopNumber.current = 1
