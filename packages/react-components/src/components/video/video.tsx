@@ -1,7 +1,8 @@
 import { pingback } from '@giphy/js-analytics'
 import { IGif, IImage } from '@giphy/js-types'
 import { getBestVideo, getGifHeight } from '@giphy/js-util'
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import useIsomorphicLayoutEffect from 'react-use/lib/useIsomorphicLayoutEffect'
 import { invalidatePlayRequest, playVideo } from './play-video'
 import { getErrorMessage, QuartileEvent, shouldFireQuartile } from './util'
 
@@ -113,16 +114,26 @@ const Video = ({
     }, [gif.id])
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
+    const playbackEffectConnected = useRef(false)
+    const resumeOnReconnect = useRef(false)
 
-    // Pause only when Activity disconnects the view or the component unmounts.
-    useLayoutEffect(() => {
+    useIsomorphicLayoutEffect(() => {
         const el = videoEl.current
+        // Suspense reconnects layout effects without restarting passive autoplay.
+        // Activity restarts both, so its passive effect handles autoplay instead.
+        if (el && resumeOnReconnect.current && playbackEffectConnected.current) {
+            playVideo(el, { retryMuted: true, onMuted })
+        }
+        resumeOnReconnect.current = false
         return () => {
             if (el) {
+                resumeOnReconnect.current = !el.paused
                 invalidatePlayRequest(el)
                 el.pause()
             }
         }
+        // Prop changes must not pause playback; this follows connection lifecycles.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
     // Source changes cancel stale policy retries without pausing visible playback.
@@ -210,6 +221,7 @@ const Video = ({
     }, [onEnded, loop, onLoop])
     const _onEndFullscreen = useCallback(() => onEndFullscreen?.(), [onEndFullscreen])
     useEffect(() => {
+        playbackEffectConnected.current = true
         const el = videoEl.current
         if (el) {
             playVideo(el, { retryMuted: true, onMuted })
@@ -217,6 +229,9 @@ const Video = ({
             if (!isNaN(volume)) {
                 el.volume = volume
             }
+        }
+        return () => {
+            playbackEffectConnected.current = false
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])

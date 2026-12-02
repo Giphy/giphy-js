@@ -1,5 +1,5 @@
 import { Activity } from './activity'
-import React, { act } from 'react'
+import React, { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import Video from '../components/video/video'
 import * as playback from '../components/video/play-video'
@@ -12,7 +12,7 @@ const gif = {
 ;(globalThis as { React?: typeof React }).React = React
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-describe('SDK Video with Activity', () => {
+describe('SDK Video retained playback', () => {
     let container: HTMLDivElement
     let root: Root
     let paused: boolean
@@ -92,6 +92,38 @@ describe('SDK Video with Activity', () => {
         await act(async () => root.render(null))
         expect(video.paused).toBe(true)
         expect(pause).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([false, true])('preserves playback after Suspense reveal (user paused: %s)', async (userPaused) => {
+        const suspended = new Promise<void>(() => {})
+        const Suspend = ({ hidden }: { hidden: boolean }) => {
+            if (hidden) throw suspended
+            return null
+        }
+        const renderSuspense = (hidden: boolean) =>
+            act(async () => {
+                root.render(
+                    <Suspense fallback={<div>loading</div>}>
+                        <Video gif={gif} width={640} height={360} />
+                        <Suspend hidden={hidden} />
+                    </Suspense>
+                )
+            })
+        await renderSuspense(false)
+        const video = container.querySelector('video')!
+        video.currentTime = 12
+        expect(video.paused).toBe(false)
+        if (userPaused) video.pause()
+        for (let i = 0; i < 2; i++) {
+            await renderSuspense(true)
+            expect(video.isConnected).toBe(true)
+            expect(video.paused).toBe(true)
+            await renderSuspense(false)
+            expect(container.querySelector('video')).toBe(video)
+            expect(video.currentTime).toBe(12)
+            expect(video.paused).toBe(userPaused)
+        }
+        expect(play).toHaveBeenCalledTimes(userPaused ? 1 : 3)
     })
 
     it('retains first-play and quartile tracking across repeated reveals', async () => {
