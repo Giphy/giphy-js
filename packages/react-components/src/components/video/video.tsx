@@ -1,7 +1,7 @@
 import { pingback } from '@giphy/js-analytics'
 import { IGif, IImage } from '@giphy/js-types'
 import { getBestVideo, getGifHeight } from '@giphy/js-util'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { invalidatePlayRequest, playVideo } from './play-video'
 import { getErrorMessage, QuartileEvent, shouldFireQuartile } from './util'
 
@@ -110,10 +110,13 @@ const Video = ({
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = videoEl.current
         return () => {
-            if (el) invalidatePlayRequest(el)
+            if (el) {
+                invalidatePlayRequest(el)
+                el.pause()
+            }
         }
     }, [gif.id, media?.url])
 

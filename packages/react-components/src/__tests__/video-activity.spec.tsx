@@ -1,0 +1,104 @@
+import { Activity } from './activity'
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import Video from '../components/video/video'
+import type { IGif } from '@giphy/js-types'
+const gif = {
+    id: 'activity-video',
+    images: {},
+    video: { assets: { '720p': { url: '/activity.mp4', width: 640, height: 360 } } },
+} as IGif
+;(globalThis as { React?: typeof React }).React = React
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+describe('SDK Video with Activity', () => {
+    let container: HTMLDivElement
+    let root: Root
+    let paused: boolean
+    let play: jest.SpyInstance<ReturnType<HTMLMediaElement['play']>, []>
+    let pause: jest.SpyInstance<void, []>
+
+    beforeEach(() => {
+        container = document.createElement('div')
+        document.body.appendChild(container)
+        root = createRoot(container)
+        paused = true
+        jest.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockImplementation(() => paused)
+        play = jest.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => {
+            paused = false
+        })
+        pause = jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function(this: HTMLMediaElement) {
+            paused = true
+            this.dispatchEvent(new Event('pause'))
+        })
+    })
+
+    afterEach(async () => {
+        await act(async () => root.unmount())
+        container.remove()
+        jest.restoreAllMocks()
+    })
+
+    const render = (mode: 'visible' | 'hidden') =>
+        act(async () =>
+            root.render(
+                <Activity mode={mode}>
+                    <Video gif={gif} width={640} height={360} />
+                </Activity>
+            )
+        )
+
+    it('pauses retained video while hidden and uses normal autoplay on reveal', async () => {
+        await render('visible')
+        const video = container.querySelector('video')!
+        expect(video).not.toBeNull()
+        expect(video.paused).toBe(false)
+        video.currentTime = 12
+        expect(play).toHaveBeenCalledTimes(1)
+        await render('hidden')
+        expect(video.isConnected).toBe(true)
+        expect(video.paused).toBe(true)
+        expect(pause).toHaveBeenCalledTimes(1)
+        await render('visible')
+        expect(container.querySelector('video')).toBe(video)
+        expect(video.currentTime).toBe(12)
+        expect(play).toHaveBeenCalledTimes(2)
+        expect(video.paused).toBe(false)
+    })
+
+    it('does not retry a pending autoplay rejection after hiding', async () => {
+        let rejectFetch!: (reason: unknown) => void
+        play.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectFetch = reject)))
+        await render('visible')
+        await render('hidden')
+        await act(async () => rejectFetch(new DOMException('Autoplay denied', 'NotAllowedError')))
+        expect(play).toHaveBeenCalledTimes(1)
+        expect(container.querySelector('video')!.muted).toBe(false)
+        expect(pause).toHaveBeenCalledTimes(1)
+        // Reveal still applies the existing unmuted-then-muted autoplay policy.
+        play.mockRejectedValueOnce(new DOMException('Autoplay denied', 'NotAllowedError'))
+        await render('visible')
+        expect(play).toHaveBeenCalledTimes(3)
+        expect(container.querySelector('video')!.muted).toBe(true)
+    })
+
+    it('pauses a playing video when its view unmounts', async () => {
+        await render('visible')
+        const video = container.querySelector('video')!
+        await act(async () => root.render(null))
+        expect(video.paused).toBe(true)
+        expect(pause).toHaveBeenCalledTimes(1)
+    })
+
+    it('invalidates pending autoplay before unmount cleanup', async () => {
+        let rejectFetch!: (reason: unknown) => void
+        play.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectFetch = reject)))
+        await render('visible')
+        const video = container.querySelector('video')!
+        await act(async () => root.render(null))
+        expect(pause).toHaveBeenCalledTimes(1)
+        await act(async () => rejectFetch(new DOMException('Autoplay denied', 'NotAllowedError')))
+        expect(play).toHaveBeenCalledTimes(1)
+        expect(video.muted).toBe(false)
+    })
+})

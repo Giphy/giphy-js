@@ -1,0 +1,245 @@
+import { Activity } from './activity'
+import React, { act, createRef, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import SDKGrid from '../components/grid'
+import type { GifsResult } from '@giphy/js-fetch-api'
+import type { IGif } from '@giphy/js-types'
+
+// Exercise the real SDK's fetch lifecycle without media/layout observers.
+class GridProbe extends SDKGrid {
+    render() {
+        return <div>{this.state.gifs.map((gif) => gif.id).join(',')}</div>
+    }
+}
+
+;(globalThis as { React?: typeof React }).React = React
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+describe('SDK Grid with native Activity preservation', () => {
+    let root: Root
+    let container: HTMLDivElement
+    const initial = { id: 'initial' } as IGif
+    const next = { id: 'next' } as IGif
+    const result = {
+        data: [next],
+        pagination: { count: 1, offset: 1, total_count: 2 },
+        meta: { status: 200, msg: 'OK', response_id: 'activity-test' },
+    } as GifsResult
+
+    beforeEach(() => {
+        jest.useFakeTimers()
+        container = document.createElement('div')
+        document.body.append(container)
+        root = createRoot(container)
+    })
+    afterEach(async () => {
+        await act(async () => root.unmount())
+        container.remove()
+        jest.useRealTimers()
+    })
+
+    it('keeps the SDK instance, loaded GIFs and completed paginator when hidden and shown', async () => {
+        const fetch = jest.fn().mockResolvedValue(result)
+        const ref = createRef<GridProbe>()
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <GridProbe ref={ref} initialGifs={[initial]} fetchGifs={fetch} width={400} columns={2} />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(grid.state.gifs.map((gif) => gif.id)).toEqual(['initial', 'next'])
+        await render('hidden')
+        await render('visible')
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(ref.current).toBe(grid)
+        expect(grid.state.gifs.map((gif) => gif.id)).toEqual(['initial', 'next'])
+        expect(fetch).toHaveBeenCalledWith(1)
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(grid.state.isDoneFetching).toBe(true)
+        expect(grid.state.isFetching).toBe(false)
+    })
+
+    it('settles a fetch that completes while hidden and resumes pagination on return', async () => {
+        let resolveFetch!: (result: GifsResult) => void
+        const fetch = jest.fn(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
+        const ref = createRef<GridProbe>()
+        const onFetched = jest.fn()
+        const Contents = () => {
+            const [gifs, setGifs] = useState([initial])
+            return (
+                <GridProbe
+                    ref={ref}
+                    initialGifs={[initial]}
+                    externalGifs={gifs}
+                    onGifsFetched={(next) => {
+                        onFetched(next)
+                        setGifs(next)
+                    }}
+                    fetchGifs={fetch}
+                    width={400}
+                    columns={2}
+                />
+            )
+        }
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <Contents />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(grid.state.isFetching).toBe(true)
+        await render('hidden')
+        await act(async () => resolveFetch(result))
+        expect(onFetched).not.toHaveBeenCalled()
+        await render('visible')
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(ref.current).toBe(grid)
+        expect(grid.state.isFetching).toBe(false)
+        expect(grid.state.gifs.map((gif) => gif.id)).toEqual(['initial', 'next'])
+        expect(fetch).toHaveBeenCalledWith(1)
+        expect(onFetched).toHaveBeenCalledWith([initial, next])
+        await render('hidden')
+        await render('visible')
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(fetch).toHaveBeenCalledTimes(1)
+        expect(onFetched).toHaveBeenCalledTimes(1)
+    })
+
+    it('delivers a failure completed while hidden and allows a retry on return', async () => {
+        let rejectFetch!: (error: Error) => void
+        const error = new Error('request failed while hidden')
+        const fetch = jest
+            .fn()
+            .mockImplementationOnce(() => new Promise<GifsResult>((_resolve, reject) => (rejectFetch = reject)))
+            .mockResolvedValue(result)
+        const onError = jest.fn()
+        const ref = createRef<GridProbe>()
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <GridProbe
+                            ref={ref}
+                            initialGifs={[initial]}
+                            fetchGifs={fetch}
+                            onGifsFetchError={onError}
+                            width={400}
+                            columns={2}
+                        />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        await render('hidden')
+        await act(async () => rejectFetch(error))
+        expect(onError).not.toHaveBeenCalled()
+        await render('visible')
+        expect(onError).toHaveBeenCalledWith(error)
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(grid.state.isFetching).toBe(false)
+        expect(grid.state.gifs.map((gif) => gif.id)).toEqual(['initial', 'next'])
+        expect(fetch).toHaveBeenCalledTimes(2)
+        expect(fetch.mock.calls).toEqual([[1], [1]])
+        await render('hidden')
+        await render('visible')
+        expect(onError).toHaveBeenCalledTimes(1)
+    })
+
+    it('continues from the retained offset after a hidden success', async () => {
+        let resolveFetch!: (result: GifsResult) => void
+        const last = { id: 'last' } as IGif
+        const fetch = jest
+            .fn()
+            .mockImplementationOnce(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
+            .mockResolvedValue({ ...result, data: [last], pagination: { count: 1, offset: 2, total_count: 3 } })
+        const ref = createRef<GridProbe>()
+        const onFetched = jest.fn()
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <GridProbe
+                            ref={ref}
+                            initialGifs={[initial]}
+                            fetchGifs={fetch}
+                            onGifsFetched={onFetched}
+                            width={400}
+                            columns={2}
+                        />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        await render('hidden')
+        await act(async () => resolveFetch({ ...result, pagination: { count: 1, offset: 1, total_count: 3 } }))
+        expect(onFetched).not.toHaveBeenCalled()
+        await render('visible')
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(ref.current).toBe(grid)
+        expect(fetch.mock.calls).toEqual([[1], [2]])
+        expect(grid.state.gifs).toEqual([initial, next, last])
+        expect(grid.state.isDoneFetching).toBe(true)
+        expect(grid.state.isFetching).toBe(false)
+        expect(onFetched.mock.calls).toEqual([[[initial, next]], [[initial, next, last]]])
+    })
+
+    it.each(['success', 'error'])('does not deliver a pending %s after unmount', async (outcome) => {
+        let resolveFetch!: (result: GifsResult) => void
+        let rejectFetch!: (error: Error) => void
+        const fetch = jest.fn(
+            () =>
+                new Promise<GifsResult>((resolve, reject) => {
+                    resolveFetch = resolve
+                    rejectFetch = reject
+                })
+        )
+        const ref = createRef<GridProbe>()
+        const onFetched = jest.fn()
+        const onError = jest.fn()
+        await act(async () =>
+            root.render(
+                <GridProbe
+                    ref={ref}
+                    initialGifs={[initial]}
+                    fetchGifs={fetch}
+                    onGifsFetched={onFetched}
+                    onGifsFetchError={onError}
+                    width={400}
+                    columns={2}
+                />
+            )
+        )
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(fetch).toHaveBeenCalledTimes(1)
+        await act(async () => root.render(null))
+        await act(async () => {
+            if (outcome === 'success') resolveFetch(result)
+            else rejectFetch(new Error('unmounted'))
+        })
+        await act(async () => jest.advanceTimersByTimeAsync(600))
+        expect(onFetched).not.toHaveBeenCalled()
+        expect(onError).not.toHaveBeenCalled()
+        expect(fetch).toHaveBeenCalledTimes(1)
+    })
+})

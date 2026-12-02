@@ -87,6 +87,14 @@ class Grid extends PureComponent<Props, State> {
     bricks?: any
     el?: HTMLDivElement | null
     unmounted: boolean = false
+    pendingFetch?: () => void
+
+    // Activity disconnects/reconnects class lifecycles while retaining the instance.
+    completeFetch = (complete: () => void) => {
+        if (this.unmounted) this.pendingFetch = complete
+        else complete()
+    }
+
     paginator = gifPaginator(this.props.fetchGifs, this.state.gifs)
     static getDerivedStateFromProps: GetDerivedStateFromProps<Props, State> = (
         { externalGifs }: Props,
@@ -100,6 +108,9 @@ class Grid extends PureComponent<Props, State> {
 
     componentDidMount() {
         this.unmounted = false
+        const pending = this.pendingFetch
+        this.pendingFetch = undefined
+        pending?.()
         this.onFetch()
     }
 
@@ -119,29 +130,24 @@ class Grid extends PureComponent<Props, State> {
         const prefetchCount = (externalGifs || this.state.gifs).length
         if (!isFetching && isLoaderVisible) {
             this.setState({ isFetching: true, isError: false })
-            let gifs
             try {
-                gifs = await this.paginator(externalGifs)
-                if (this.unmounted) return
+                const gifs = await this.paginator(externalGifs)
+                this.completeFetch(() => {
+                    if (!gifs) return
+                    const skipCountCheck = !!(gifs as any)?.skipCountCheck
+                    if (!skipCountCheck && prefetchCount === gifs.length) {
+                        this.setState({ isDoneFetching: true, isFetching: false })
+                    } else {
+                        this.setState({ gifs, isFetching: false })
+                        this.props.onGifsFetched?.(gifs)
+                        this.onFetch()
+                    }
+                })
             } catch (error) {
-                if (this.unmounted) return
-                this.setState({ isFetching: false, isError: true })
-                const { onGifsFetchError } = this.props
-                if (onGifsFetchError) onGifsFetchError(error as Error)
-            }
-            if (gifs) {
-                // if we've just fetched and we don't have
-                // any more gifs, we're done fetching,
-                // unless we have a special flag
-                const skipCountCheck = !!(gifs as any)?.skipCountCheck
-                if (!skipCountCheck && prefetchCount === gifs.length) {
-                    this.setState({ isDoneFetching: true })
-                } else {
-                    this.setState({ gifs, isFetching: false })
-                    const { onGifsFetched } = this.props
-                    if (onGifsFetched) onGifsFetched(gifs)
-                    this.onFetch()
-                }
+                this.completeFetch(() => {
+                    this.setState({ isFetching: false, isError: true })
+                    this.props.onGifsFetchError?.(error as Error)
+                })
             }
         }
     })
