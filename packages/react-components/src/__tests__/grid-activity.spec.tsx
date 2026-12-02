@@ -143,6 +143,56 @@ describe('SDK Grid with native Activity preservation', () => {
         expect(grid.state.isFetching).toBe(false)
     })
 
+    it('reuses a pending request when revealed before it completes', async () => {
+        let resolveFetch!: (value: GifsResult) => void
+        const fetchGifs = jest.fn(
+            () =>
+                new Promise<GifsResult>((resolve) => {
+                    resolveFetch = resolve
+                })
+        )
+        const onFetched = jest.fn()
+        const ref = createRef<SDKGrid>()
+        const render = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <SDKGrid
+                            ref={ref}
+                            initialGifs={[initial]}
+                            fetchGifs={fetchGifs}
+                            onGifsFetched={onFetched}
+                            width={400}
+                            columns={2}
+                        />
+                    </Activity>
+                )
+            })
+        await render('visible')
+        const grid = ref.current!
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(fetchGifs.mock.calls).toEqual([[1]])
+
+        await render('hidden')
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        await render('visible')
+        await act(async () => grid.onLoaderVisible(true))
+        await act(async () => jest.advanceTimersByTimeAsync(600))
+        expect(ref.current).toBe(grid)
+        expect(grid.state.isFetching).toBe(true)
+        expect(fetchGifs.mock.calls).toEqual([[1]])
+        expect(onFetched).not.toHaveBeenCalled()
+
+        await act(async () => resolveFetch(result))
+        await act(async () => jest.advanceTimersByTimeAsync(300))
+        expect(grid.state.gifs).toEqual([initial, next])
+        expect(grid.state.isFetching).toBe(false)
+        expect(fetchGifs.mock.calls).toEqual([[1]])
+        expect(onFetched).toHaveBeenCalledTimes(1)
+        expect(onFetched).toHaveBeenCalledWith([initial, next])
+    })
+
     it('settles a fetch that completes while hidden and resumes pagination on return', async () => {
         let resolveFetch!: (result: GifsResult) => void
         const fetch = jest.fn(() => new Promise<GifsResult>((resolve) => (resolveFetch = resolve)))
