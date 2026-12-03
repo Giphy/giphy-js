@@ -49,7 +49,7 @@ describe('SDK Video retained playback', () => {
             )
         )
 
-    it('pauses retained video while hidden and uses normal autoplay on reveal', async () => {
+    it('pauses retained video while hidden and resumes playback on reveal', async () => {
         await render('visible')
         const video = container.querySelector('video')!
         expect(video).not.toBeNull()
@@ -67,6 +67,62 @@ describe('SDK Video retained playback', () => {
         expect(video.paused).toBe(false)
     })
 
+    it('keeps a user-paused video paused across Activity reveals', async () => {
+        await render('visible')
+        const video = container.querySelector('video')!
+        video.currentTime = 12
+        video.pause()
+        for (let i = 0; i < 2; i++) {
+            await render('hidden')
+            await render('visible')
+            expect(container.querySelector('video')).toBe(video)
+            expect(video.currentTime).toBe(12)
+            expect(video.paused).toBe(true)
+        }
+        expect(play).toHaveBeenCalledTimes(1)
+    })
+
+    it('registers playback handlers before initial autoplay and retains first-play tracking', async () => {
+        play.mockImplementation(async function(this: HTMLMediaElement) {
+            paused = false
+            this.dispatchEvent(new Event('play'))
+        })
+        const onFirstPlay = jest.fn()
+        const onStateChange = jest.fn()
+        const renderTracked = (mode: 'visible' | 'hidden') =>
+            act(async () => {
+                root.render(
+                    <Activity mode={mode}>
+                        <Video
+                            gif={gif}
+                            width={640}
+                            height={360}
+                            onFirstPlay={onFirstPlay}
+                            onStateChange={onStateChange}
+                        />
+                    </Activity>
+                )
+            })
+        await renderTracked('visible')
+        expect(onFirstPlay).toHaveBeenCalledTimes(1)
+        expect(onStateChange).toHaveBeenCalledWith('playing')
+        await renderTracked('hidden')
+        await renderTracked('visible')
+        expect(onFirstPlay).toHaveBeenCalledTimes(1)
+        expect(play).toHaveBeenCalledTimes(2)
+    })
+
+    it('uses the muted autoplay fallback when resuming a previously playing video', async () => {
+        await render('visible')
+        const video = container.querySelector('video')!
+        await render('hidden')
+        play.mockRejectedValueOnce(new DOMException('Autoplay denied', 'NotAllowedError'))
+        await render('visible')
+        expect(play).toHaveBeenCalledTimes(3)
+        expect(video.muted).toBe(true)
+        expect(video.paused).toBe(false)
+    })
+
     it('does not retry a pending autoplay rejection after hiding', async () => {
         let rejectFetch!: (reason: unknown) => void
         play.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (rejectFetch = reject)))
@@ -79,11 +135,10 @@ describe('SDK Video retained playback', () => {
         expect(pause).toHaveBeenCalledTimes(1)
         expect(invalidate).toHaveBeenCalledWith(container.querySelector('video'))
         expect(invalidate.mock.invocationCallOrder[0]).toBeLessThan(pause.mock.invocationCallOrder[0])
-        // Reveal still applies the existing unmuted-then-muted autoplay policy.
-        play.mockRejectedValueOnce(new DOMException('Autoplay denied', 'NotAllowedError'))
+        // This request never started playback, so reveal must not start another one.
         await render('visible')
-        expect(play).toHaveBeenCalledTimes(3)
-        expect(container.querySelector('video')!.muted).toBe(true)
+        expect(play).toHaveBeenCalledTimes(1)
+        expect(container.querySelector('video')!.muted).toBe(false)
     })
 
     it('pauses a playing video when its view unmounts', async () => {

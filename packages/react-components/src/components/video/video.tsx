@@ -96,10 +96,10 @@ const Video = ({
 
     const mountTime = useRef(Date.now())
     const hasPlayingFired = useRef(false)
-    const loopNumber = useRef<number>(0)
+    const loopNumber = useRef<number>(1)
     const waitingCount = useRef<number>(0)
     const quartilesFired = useRef<Set<number>>(new Set())
-    const trackedGifId = useRef<IGif['id']>()
+    const trackedGifId = useRef<IGif['id']>(gif.id)
 
     // reset the above when the gif.id changes
     useEffect(() => {
@@ -114,27 +114,7 @@ const Video = ({
     }, [gif.id])
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
-    const playbackEffectConnected = useRef(false)
-    const resumeOnReconnect = useRef(false)
-
-    useIsomorphicLayoutEffect(() => {
-        const el = videoEl.current
-        // Suspense reconnects layout effects without restarting passive autoplay.
-        // Activity restarts both, so its passive effect handles autoplay instead.
-        if (el && resumeOnReconnect.current && playbackEffectConnected.current) {
-            playVideo(el, { retryMuted: true, onMuted })
-        }
-        resumeOnReconnect.current = false
-        return () => {
-            if (el) {
-                resumeOnReconnect.current = !el.paused
-                invalidatePlayRequest(el)
-                el.pause()
-            }
-        }
-        // Prop changes must not pause playback; this follows connection lifecycles.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    const shouldPlayOnConnect = useRef(true)
 
     // Source changes cancel stale policy retries without pausing visible playback.
     useEffect(() => {
@@ -220,47 +200,38 @@ const Video = ({
         onEnded?.()
     }, [onEnded, loop, onLoop])
     const _onEndFullscreen = useCallback(() => onEndFullscreen?.(), [onEndFullscreen])
-    useEffect(() => {
-        playbackEffectConnected.current = true
+    useIsomorphicLayoutEffect(() => {
         const el = videoEl.current
-        if (el) {
+        if (!el) return
+        if (!isNaN(volume)) {
+            el.volume = volume
+        }
+        if (shouldPlayOnConnect.current) {
+            if (!hasPlayingFired.current) mountTime.current = Date.now()
             playVideo(el, { retryMuted: true, onMuted })
-            setVideoEl?.(el)
-            if (!isNaN(volume)) {
-                el.volume = volume
-            }
         }
+        setVideoEl?.(el)
         return () => {
-            playbackEffectConnected.current = false
+            shouldPlayOnConnect.current = !el.paused
+            invalidatePlayRequest(el)
+            el.pause()
         }
+        // Autoplay initially, then preserve playback intent across any reconnection.
+        // Prop changes must not pause playback.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
     useEffect(() => {
         const el = videoEl.current
         if (el) {
-            el.addEventListener('play', _onPlay)
-            el.addEventListener('pause', _onPaused)
-            el.addEventListener('error', _onError)
-            el.addEventListener('timeupdate', _onTimeUpdate)
-            el.addEventListener('canplay', _onCanPlay)
-            el.addEventListener('ended', _onEnded)
-            el.addEventListener('waiting', _onWaiting)
             el.addEventListener('webkitendfullscreen', _onEndFullscreen) // this is needed for iOS
         }
         return () => {
             if (el) {
-                el.removeEventListener('play', _onPlay)
-                el.removeEventListener('pause', _onPaused)
-                el.removeEventListener('error', _onError)
-                el.removeEventListener('timeupdate', _onTimeUpdate)
-                el.removeEventListener('canplay', _onCanPlay)
-                el.removeEventListener('ended', _onEnded)
-                el.removeEventListener('waiting', _onWaiting)
                 el.removeEventListener('webkitendfullscreen', _onEndFullscreen)
             }
         }
-    }, [_onPlay, _onPaused, _onError, _onTimeUpdate, _onCanPlay, _onEnded, _onWaiting, _onEndFullscreen])
+    }, [_onEndFullscreen])
     const captionSrc = gif.video?.captions?.[ccLanguage]?.vtt
     return media?.url ? (
         <video
@@ -274,6 +245,13 @@ const Video = ({
             playsInline
             ref={videoEl}
             src={media?.url}
+            onPlay={_onPlay}
+            onPause={_onPaused}
+            onError={_onError}
+            onTimeUpdate={_onTimeUpdate}
+            onCanPlay={_onCanPlay}
+            onEnded={_onEnded}
+            onWaiting={_onWaiting}
             data-giphy-id={gif.id}
             onPlaying={onPlaying}
             onLoadedData={onLoadedData}
