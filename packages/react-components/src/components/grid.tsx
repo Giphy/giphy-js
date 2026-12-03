@@ -2,7 +2,7 @@
 import { gifPaginator, GifsResult } from '@giphy/js-fetch-api'
 import { IGif, IUser } from '@giphy/js-types'
 import { getGifHeight } from '@giphy/js-util'
-import React, { ElementType, GetDerivedStateFromProps, PureComponent } from 'react'
+import React, { ElementType, GetDerivedStateFromProps, PureComponent, useEffect } from 'react'
 import styled from 'styled-components'
 import { debounce } from 'throttle-debounce'
 import Observer from '../util/observer'
@@ -78,6 +78,16 @@ const initialState = Object.freeze({
     isDoneFetching: false,
 })
 
+// Resolving in the passive phase resumes the async completion after the entire
+// effect flush, including ancestors, rather than during the reveal commit.
+const FetchEffects = ({ onConnected, onDisconnected }: { onConnected: () => void; onDisconnected: () => void }) => {
+    useEffect(() => {
+        onConnected()
+        return onDisconnected
+    }, [onConnected, onDisconnected])
+    return null
+}
+
 class Grid extends PureComponent<Props, State> {
     static className = 'giphy-grid'
     static loaderClassName = 'loader'
@@ -87,6 +97,19 @@ class Grid extends PureComponent<Props, State> {
     bricks?: any
     el?: HTMLDivElement | null
     unmounted: boolean = false
+    effectsConnected = false
+    resumeFetchCompletion?: () => void
+
+    // Activity disconnects/reconnects class lifecycles while retaining the instance.
+    completeFetch = async (complete: () => void) => {
+        while (this.unmounted || !this.effectsConnected) {
+            await new Promise<void>((resolve) => {
+                this.resumeFetchCompletion = resolve
+            })
+        }
+        complete()
+    }
+
     paginator = gifPaginator(this.props.fetchGifs, this.state.gifs)
     static getDerivedStateFromProps: GetDerivedStateFromProps<Props, State> = (
         { externalGifs }: Props,
@@ -100,7 +123,20 @@ class Grid extends PureComponent<Props, State> {
 
     componentDidMount() {
         this.unmounted = false
+        // Suspense may reconnect layout lifecycles while passive effects stay connected.
+        if (this.effectsConnected) this.onEffectsConnected()
         this.onFetch()
+    }
+
+    onEffectsConnected = () => {
+        this.effectsConnected = true
+        const resume = this.resumeFetchCompletion
+        this.resumeFetchCompletion = undefined
+        resume?.()
+    }
+
+    onEffectsDisconnected = () => {
+        this.effectsConnected = false
     }
 
     componentWillUnmount() {
@@ -119,30 +155,27 @@ class Grid extends PureComponent<Props, State> {
         const prefetchCount = (externalGifs || this.state.gifs).length
         if (!isFetching && isLoaderVisible) {
             this.setState({ isFetching: true, isError: false })
-            let gifs
+            let gifs: IGif[]
             try {
                 gifs = await this.paginator(externalGifs)
-                if (this.unmounted) return
             } catch (error) {
-                if (this.unmounted) return
-                this.setState({ isFetching: false, isError: true })
-                const { onGifsFetchError } = this.props
-                if (onGifsFetchError) onGifsFetchError(error as Error)
+                await this.completeFetch(() => {
+                    this.setState({ isFetching: false, isError: true })
+                    this.props.onGifsFetchError?.(error as Error)
+                })
+                return
             }
-            if (gifs) {
-                // if we've just fetched and we don't have
-                // any more gifs, we're done fetching,
-                // unless we have a special flag
+            // Consumer callback errors must not be reported as request failures.
+            await this.completeFetch(() => {
                 const skipCountCheck = !!(gifs as any)?.skipCountCheck
                 if (!skipCountCheck && prefetchCount === gifs.length) {
-                    this.setState({ isDoneFetching: true })
+                    this.setState({ isDoneFetching: true, isFetching: false })
                 } else {
                     this.setState({ gifs, isFetching: false })
-                    const { onGifsFetched } = this.props
-                    if (onGifsFetched) onGifsFetched(gifs)
+                    this.props.onGifsFetched?.(gifs)
                     this.onFetch()
                 }
-            }
+            })
         }
     })
 
@@ -186,6 +219,7 @@ class Grid extends PureComponent<Props, State> {
         const sortedIntoColumns = getColumns(columns, columnOffsets, gifs, gifWidth)
         return (
             <PingbackContextManager attributes={{ layout_type: layoutType }}>
+                <FetchEffects onConnected={this.onEffectsConnected} onDisconnected={this.onEffectsDisconnected} />
                 <div className={className}>
                     <div
                         style={{

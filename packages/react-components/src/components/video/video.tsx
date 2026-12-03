@@ -2,6 +2,7 @@ import { pingback } from '@giphy/js-analytics'
 import { IGif, IImage } from '@giphy/js-types'
 import { getBestVideo, getGifHeight } from '@giphy/js-util'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import useIsomorphicLayoutEffect from 'react-use/lib/useIsomorphicLayoutEffect'
 import { invalidatePlayRequest, playVideo } from './play-video'
 import { getErrorMessage, QuartileEvent, shouldFireQuartile } from './util'
 
@@ -95,12 +96,16 @@ const Video = ({
 
     const mountTime = useRef(Date.now())
     const hasPlayingFired = useRef(false)
-    const loopNumber = useRef<number>(0)
+    const loopNumber = useRef<number>(1)
     const waitingCount = useRef<number>(0)
     const quartilesFired = useRef<Set<number>>(new Set())
+    const trackedGifId = useRef<IGif['id']>(gif.id)
 
     // reset the above when the gif.id changes
     useEffect(() => {
+        // Activity reconnects effects for the same GIF; retain its tracking session.
+        if (trackedGifId.current === gif.id) return
+        trackedGifId.current = gif.id
         mountTime.current = Date.now()
         hasPlayingFired.current = false
         loopNumber.current = 1
@@ -109,7 +114,10 @@ const Video = ({
     }, [gif.id])
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
+    const shouldPlayOnConnect = useRef(true)
+    const initializedVideo = useRef<HTMLVideoElement | null>(null)
 
+    // Source changes cancel stale policy retries without pausing visible playback.
     useEffect(() => {
         const el = videoEl.current
         return () => {
@@ -193,43 +201,50 @@ const Video = ({
         onEnded?.()
     }, [onEnded, loop, onLoop])
     const _onEndFullscreen = useCallback(() => onEndFullscreen?.(), [onEndFullscreen])
-    useEffect(() => {
+    useIsomorphicLayoutEffect(() => {
         const el = videoEl.current
-        if (el) {
-            playVideo(el, { retryMuted: true, onMuted })
-            setVideoEl?.(el)
-            if (!isNaN(volume)) {
-                el.volume = volume
-            }
+        if (!el) return
+        const shouldStart = shouldPlayOnConnect.current
+        let connected = true
+        let playRequested = false
+        if (shouldStart) {
+            // StrictMode can clean up and replay setup before this connection starts.
+            Promise.resolve().then(() => {
+                if (!connected) return
+                playRequested = true
+                const firstConnection = initializedVideo.current !== el
+                if (firstConnection) {
+                    initializedVideo.current = el
+                    if (!isNaN(volume)) el.volume = volume
+                }
+                if (!hasPlayingFired.current) mountTime.current = Date.now()
+                playVideo(el, { retryMuted: true, onMuted })
+                if (firstConnection) setVideoEl?.(el)
+            })
         }
+        return () => {
+            connected = false
+            // A cancelled queued start is still owed its first playback attempt.
+            if (playRequested || !shouldStart) shouldPlayOnConnect.current = !el.paused
+            invalidatePlayRequest(el)
+            el.pause()
+        }
+        // Autoplay initially, then preserve playback intent across any reconnection.
+        // Prop changes must not pause playback.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
     useEffect(() => {
         const el = videoEl.current
         if (el) {
-            el.addEventListener('play', _onPlay)
-            el.addEventListener('pause', _onPaused)
-            el.addEventListener('error', _onError)
-            el.addEventListener('timeupdate', _onTimeUpdate)
-            el.addEventListener('canplay', _onCanPlay)
-            el.addEventListener('ended', _onEnded)
-            el.addEventListener('waiting', _onWaiting)
             el.addEventListener('webkitendfullscreen', _onEndFullscreen) // this is needed for iOS
         }
         return () => {
             if (el) {
-                el.removeEventListener('play', _onPlay)
-                el.removeEventListener('pause', _onPaused)
-                el.removeEventListener('error', _onError)
-                el.removeEventListener('timeupdate', _onTimeUpdate)
-                el.removeEventListener('canplay', _onCanPlay)
-                el.removeEventListener('ended', _onEnded)
-                el.removeEventListener('waiting', _onWaiting)
                 el.removeEventListener('webkitendfullscreen', _onEndFullscreen)
             }
         }
-    }, [_onPlay, _onPaused, _onError, _onTimeUpdate, _onCanPlay, _onEnded, _onWaiting, _onEndFullscreen])
+    }, [_onEndFullscreen])
     const captionSrc = gif.video?.captions?.[ccLanguage]?.vtt
     return media?.url ? (
         <video
@@ -243,6 +258,13 @@ const Video = ({
             playsInline
             ref={videoEl}
             src={media?.url}
+            onPlay={_onPlay}
+            onPause={_onPaused}
+            onError={_onError}
+            onTimeUpdate={_onTimeUpdate}
+            onCanPlay={_onCanPlay}
+            onEnded={_onEnded}
+            onWaiting={_onWaiting}
             data-giphy-id={gif.id}
             onPlaying={onPlaying}
             onLoadedData={onLoadedData}
