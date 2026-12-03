@@ -115,6 +115,7 @@ const Video = ({
 
     const videoEl = useRef<HTMLVideoElement | null>(null)
     const shouldPlayOnConnect = useRef(true)
+    const initializedVideo = useRef<HTMLVideoElement | null>(null)
 
     // Source changes cancel stale policy retries without pausing visible playback.
     useEffect(() => {
@@ -203,16 +204,28 @@ const Video = ({
     useIsomorphicLayoutEffect(() => {
         const el = videoEl.current
         if (!el) return
-        if (!isNaN(volume)) {
-            el.volume = volume
+        const shouldStart = shouldPlayOnConnect.current
+        let connected = true
+        let playRequested = false
+        if (shouldStart) {
+            // StrictMode can clean up and replay setup before this connection starts.
+            Promise.resolve().then(() => {
+                if (!connected) return
+                playRequested = true
+                const firstConnection = initializedVideo.current !== el
+                if (firstConnection) {
+                    initializedVideo.current = el
+                    if (!isNaN(volume)) el.volume = volume
+                }
+                if (!hasPlayingFired.current) mountTime.current = Date.now()
+                playVideo(el, { retryMuted: true, onMuted })
+                if (firstConnection) setVideoEl?.(el)
+            })
         }
-        if (shouldPlayOnConnect.current) {
-            if (!hasPlayingFired.current) mountTime.current = Date.now()
-            playVideo(el, { retryMuted: true, onMuted })
-        }
-        setVideoEl?.(el)
         return () => {
-            shouldPlayOnConnect.current = !el.paused
+            connected = false
+            // A cancelled queued start is still owed its first playback attempt.
+            if (playRequested || !shouldStart) shouldPlayOnConnect.current = !el.paused
             invalidatePlayRequest(el)
             el.pause()
         }

@@ -1,5 +1,5 @@
 import { Activity } from './activity'
-import React, { act, Suspense } from 'react'
+import React, { act, StrictMode, Suspense, useLayoutEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import Video from '../components/video/video'
 import * as playback from '../components/video/play-video'
@@ -122,6 +122,72 @@ describe('SDK Video retained playback', () => {
         expect(video.muted).toBe(true)
         expect(video.paused).toBe(false)
     })
+
+    it('retains muted autoplay fallback through StrictMode setup replay', async () => {
+        play.mockRejectedValueOnce(new DOMException('Autoplay denied', 'NotAllowedError'))
+        await act(async () =>
+            root.render(
+                <StrictMode>
+                    <Video gif={gif} width={640} height={360} />
+                </StrictMode>
+            )
+        )
+        expect(container.querySelector('video')!.muted).toBe(true)
+        expect(container.querySelector('video')!.paused).toBe(false)
+        expect(play).toHaveBeenCalledTimes(2)
+    })
+
+    it('cancels queued autoplay when removed during the same layout phase', async () => {
+        const RemoveOnMount = () => {
+            const [visible, setVisible] = useState(true)
+            useLayoutEffect(() => {
+                setVisible(false)
+            }, [])
+            return visible ? <Video gif={gif} width={640} height={360} /> : null
+        }
+        await act(async () => root.render(<RemoveOnMount />))
+        expect(container.querySelector('video')).toBeNull()
+        expect(pause).toHaveBeenCalledTimes(1)
+        expect(play).not.toHaveBeenCalled()
+    })
+
+    it.each(['Activity', 'Suspense'])(
+        'preserves user volume and initializes once across %s reveals',
+        async (boundary) => {
+            const setVideoEl = jest.fn()
+            const suspended = new Promise<void>(() => {})
+            const Suspend = ({ hidden }: { hidden: boolean }) => {
+                if (hidden) throw suspended
+                return null
+            }
+            const renderVolume = (mode: 'visible' | 'hidden') =>
+                act(async () => {
+                    const video = <Video gif={gif} width={640} height={360} volume={0.7} setVideoEl={setVideoEl} />
+                    root.render(
+                        boundary === 'Activity' ? (
+                            <Activity mode={mode}>{video}</Activity>
+                        ) : (
+                            <Suspense fallback={<div>loading</div>}>
+                                {video}
+                                <Suspend hidden={mode === 'hidden'} />
+                            </Suspense>
+                        )
+                    )
+                })
+            await renderVolume('visible')
+            const video = container.querySelector('video')!
+            expect(video.volume).toBe(0.7)
+            video.volume = 0.2
+            for (let i = 0; i < 2; i++) {
+                await renderVolume('hidden')
+                await renderVolume('visible')
+                expect(container.querySelector('video')).toBe(video)
+                expect(video.volume).toBe(0.2)
+            }
+            expect(setVideoEl).toHaveBeenCalledTimes(1)
+            expect(setVideoEl).toHaveBeenCalledWith(video)
+        }
+    )
 
     it('does not retry a pending autoplay rejection after hiding', async () => {
         let rejectFetch!: (reason: unknown) => void
